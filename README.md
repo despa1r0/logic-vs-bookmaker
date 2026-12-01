@@ -1,9 +1,86 @@
 # Logic vs Bookmaker
 
+**PL:** Czy można przewidzieć wynik meczu piłkarskiego (Premier League) lepiej niż bukmacher?  
 **RU:** Можно ли предсказать исход футбольного матча (Premier League) лучше, чем букмекер?  
 **EN:** Can we predict the outcome of a football match (Premier League) better than a bookmaker?
 
-[Русский](#русский) · [English](#english)
+[Polski](#polski) · [Русский](#русский) · [English](#english)
+
+---
+
+## Polski
+
+**Autorzy:** Vladyslav Solonskyi, Maksym Bezpalyi
+
+### Struktura projektu
+
+Cały potok przetwarzania — od pobrania i oczyszczenia danych, przez inżynierię cech i klasteryzację, aż po trenowanie i ocenę modeli — znajduje się w jednym odtwarzalnym notatniku Jupyter [`logic_vs_bookmaker.ipynb`](logic_vs_bookmaker.ipynb):
+
+```
+logic vs bookmaker/
+├── data/
+│   ├── epl_raw.csv               surowe dane (football-data.co.uk)
+│   ├── matches.csv               etap 1: oczyszczone mecze
+│   ├── features.csv              etap 2: cechy + prawdopodobieństwa Bet365 + podział
+│   ├── team_season_clusters.csv  etap 3: klaster każdej drużyny w każdym sezonie
+│   └── model_dataset.csv         finalna tabela do modelowania (etap 2 + etap 3)
+├── figures/
+│   ├── 01_choose_k.png           dobór liczby klastrów (metoda łokcia i sylwetka)
+│   ├── 02_clusters_pca.png       rzutowanie klastrów na płaszczyznę PCA
+│   ├── 03_cluster_profiles.png   mapa ciepła ustandaryzowanych centroidów klastrów
+│   ├── 04_model_comparison.png   porównanie Log Loss i Accuracy modeli z Bet365
+│   ├── 05_elo_vs_bookmaker.png   korelacja rankingu Elo z prawdopodobieństwem Bet365
+│   └── 06_confusion_matrix.png   macierze pomyłek najlepszego modelu i Bet365 na zbiorze test
+├── logic_vs_bookmaker.ipynb      jednolity notatnik obejmujący wszystkie etapy i wyniki
+├── presentation.pdf              prezentacja projektu (9 slajdów, 16:9)
+├── requirements.txt
+└── README.md
+```
+
+### Uruchomienie
+
+```bash
+pip install -r requirements.txt
+jupyter notebook logic_vs_bookmaker.ipynb
+```
+
+Notatnik można uruchomić od góry do dołu (`Run All`). Jeśli plik `data/epl_raw.csv` jest już zapisany lokalnie, zostanie wczytany bezpośrednio; w przeciwnym razie dane zostaną pobrane automatycznie z serwisu `football-data.co.uk`.
+
+### Dane
+
+- 10 sezonów angielskiej Premier League (`2016/17 – 2025/26`), **3800 meczów**, 20 drużyn w sezonie.
+- Źródło: [football-data.co.uk](https://www.football-data.co.uk/englandm.php) (liga `E0`).
+- Dla każdego meczu: drużyny, gole, wynik, strzały, strzały celne, rzuty rożne, kartki oraz kursy bukmachera **Bet365**.
+- Wynik meczu (`result`): `H` — wygrana gospodarzy (44,6%), `A` — wygrana gości (32,1%), `D` — remis (23,2%).
+- Braki danych: 0, duplikaty: 0.
+
+### Etapy w notatniku
+
+1. **Przygotowanie danych:** ujednolicenie nazw kolumn, kontrola jakości (braki, duplikaty, poprawność kursów > 1), sortowanie chronologiczne i nadanie `match_id`.
+2. **Inżynieria cech (bez wycieku danych — *data leakage*):**
+   - *Forma drużyny* z ostatnich 5 meczów (`shift(1)`, minimum 3 mecze): gole, strzały celne oraz punkty (gospodarze, goście i różnica `diff_form_*`).
+   - *Ranking Elo*: start `1500` (beniaminkowie `1450`), `K = 20`, premia własnego boiska `+65`, mnożnik za różnicę bramek `G`, powrót o 25% do średniej `1500` między sezonami. Korelacja `elo_expected_home` z prawdopodobieństwem Bet365 wynosi **0,925**.
+   - *Prawdopodobieństwa Bet365* (punkt odniesienia, średnia marża 4,68%) oraz ścisły podział czasowy: `train` (`2016/17–2022/23`, 2660 meczów), `valid` (`2023/24`, 380 meczów), `test` (`2024/25–2025/26`, 760 meczów).
+3. **Klasteryzacja (K-means):**
+   - 200 profili „drużyna × sezon” (10 uśrednionych statystyk meczowych); standaryzacja i K-means dopasowane **wyłącznie na `train`**.
+   - Wybrano **`k = 4`** (metoda łokcia + wskaźnik sylwetki): `Dominant` (30), `Strong` (48), `Mid-table` (71), `Struggling` (51). Pierwsza składowa PCA wyjaśnia 68% wariancji — klastry dzielą drużyny przede wszystkim według siły sportowej.
+   - Do zbioru modelowego dołączany jest klaster z **poprzedniego** sezonu (`-1` = `Promoted / unknown`), co wyklucza wyciek informacji z przyszłości.
+4. **Modelowanie i porównanie (Regresja logistyczna i MLP):**
+   - Po odrzuceniu 71 początkowych spotkań z niepełną formą pozostaje **3729 meczów** (`train`: 2595, `valid`: 377, `test`: 757).
+   - Porównano dwa zestawy cech: **Set A** (6 cech numerycznych: `elo_diff` + 5 różnic formy) oraz **Set B** (Set A + 10 zakodowanych metodą *one-hot* kolumn klastrów z poprzedniego sezonu).
+
+### Wyniki
+
+| Model | Valid Log Loss | Valid Accuracy | Test Log Loss | Test Accuracy |
+|---|---:|---:|---:|---:|
+| Logistic Regression (bez klastrów, Set A) | 0.9253 | 58.1% | 1.0119 | 51.3% |
+| Logistic Regression (z klastrami, Set B) | 0.9266 | 58.4% | **1.0106** | 51.3% |
+| MLP (bez klastrów, Set A) | **0.9239** | 58.1% | 1.0157 | 50.9% |
+| MLP (z klastrami, Set B) | 0.9500 | 57.6% | 1.0276 | **51.4%** |
+| **Bet365 Bookmaker (benchmark)** | **0.9132** | **59.4%** | **0.9963** | **51.4%** |
+| Zawsze gospodarze (baseline) | — | 45.9% | — | 41.7% |
+
+**Główny wniosek:** oba modele zbliżyły się bardzo blisko do Bet365 (różnica ok. `0,011` Log Loss na walidacji i ok. `0,014` na teście), ale nie pokonały bukmachera. Dodanie klastrów z poprzedniego sezonu nie przyniosło istotnego zysku, ponieważ aktualny ranking Elo i forma z ostatnich 5 meczów niosą bardziej bieżącą informację o sile drużyn, a w sieci MLP dodatkowe cechy zwiększyły przeuczenie.
 
 ---
 
